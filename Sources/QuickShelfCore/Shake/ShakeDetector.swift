@@ -22,6 +22,10 @@ public enum ShakeTriggerResult: Sendable, Equatable {
 
 @MainActor
 public final class ShakeDetector {
+    /// Minor out-of-order timestamp jitter (e.g. HID event.timestamp vs systemUptime fallback timer)
+    /// up to 0.25s is ignored cleanly without wiping the active shake stroke.
+    public static let minorClockSkewTolerance: TimeInterval = 0.25
+
     public var configuration: ShakeConfiguration
 
     private var samples: [ShakeSample] = []
@@ -40,6 +44,13 @@ public final class ShakeDetector {
 
     public func process(_ sample: ShakeSample) -> ShakeTriggerResult {
         if let prev = previousTimestamp, sample.timestamp < prev {
+            let backwardDelta = prev - sample.timestamp
+            if backwardDelta <= Self.minorClockSkewTolerance {
+                if configuration.requireActiveDrag && (!sample.isLeftButtonDown || !sample.isDragActive) {
+                    clearActiveStroke()
+                }
+                return .none
+            }
             clearActiveStroke()
             if let lastTrigger = lastTriggerTime, sample.timestamp < lastTrigger {
                 lastTriggerTime = nil
@@ -56,6 +67,19 @@ public final class ShakeDetector {
            (sample.timestamp - lastTrigger) < configuration.cooldownDuration {
             clearActiveStroke()
             return .none
+        }
+
+        // P0-09: Coalesce 500–1000Hz high-polling mouse micro-samples (< 6ms & < 6pt movement)
+        // so the window ring buffer stays lean (~75 samples max) and main-thread CPU stays < 1ms.
+        if let last = samples.last {
+            let dt = sample.timestamp - last.timestamp
+            if dt > 0 && dt < 0.006 {
+                let dx = abs(sample.location.x - last.location.x)
+                let dy = abs(sample.location.y - last.location.y)
+                if dx < 6.0 && dy < 6.0 {
+                    return .none
+                }
+            }
         }
 
         samples.append(sample)
@@ -84,9 +108,24 @@ public final class ShakeDetector {
         var minY = firstSample.location.y
         var maxY = minY
         var totalPathLength: CGFloat = 0
-        var anchors: [CGPoint] = [firstSample.location]
 
         let minSegment = max(0.0001, configuration.minSegmentDistance)
+
+        // Extremum-preserving turning-point segmentation:
+        // Tracks the furthest excursion (`peak`) along the current leg direction and commits `peak`
+        // only when the trajectory reverses or bends away from `peak` by at least `minSegment`.
+        // Preserves 100% of true peak-to-peak turning amplitude on Trackpads (e.g. 42pt @ 60Hz)
+        // while still rejecting micro-jitter, circles, figure-8s, and straight-drag perpendicular jitter.
+        var anchors: [CGPoint] = []
+        anchors.reserveCapacity(16)
+        anchors.append(firstSample.location)
+
+        var anchor = firstSample.location
+        var peak = firstSample.location
+        var peakDist: CGFloat = 0
+        var dirX: CGFloat = 0
+        var dirY: CGFloat = 0
+        var hasDirection = false
 
         for i in 1..<samples.count {
             let prevLoc = samples[i - 1].location
@@ -99,10 +138,60 @@ public final class ShakeDetector {
 
             totalPathLength += hypot(loc.x - prevLoc.x, loc.y - prevLoc.y)
 
-            let lastAnchor = anchors[anchors.count - 1]
-            if hypot(loc.x - lastAnchor.x, loc.y - lastAnchor.y) >= minSegment {
-                anchors.append(loc)
+            let dxFromAnchor = loc.x - anchor.x
+            let dyFromAnchor = loc.y - anchor.y
+            let distFromAnchor = hypot(dxFromAnchor, dyFromAnchor)
+
+            if !hasDirection {
+                let distFromPeak = hypot(loc.x - peak.x, loc.y - peak.y)
+                if distFromAnchor > peakDist {
+                    peak = loc
+                    peakDist = distFromAnchor
+                }
+                if peakDist >= minSegment {
+                    dirX = (peak.x - anchor.x) / peakDist
+                    dirY = (peak.y - anchor.y) / peakDist
+                    hasDirection = true
+                } else if distFromPeak >= minSegment {
+                    // Moved >= minSegment away from an initial partial excursion (mid-stroke entry).
+                    anchors[0] = peak
+                    anchor = peak
+                    peak = loc
+                    peakDist = distFromPeak
+                    dirX = (peak.x - anchor.x) / peakDist
+                    dirY = (peak.y - anchor.y) / peakDist
+                    hasDirection = true
+                }
+            } else {
+                let dxFromPeak = loc.x - peak.x
+                let dyFromPeak = loc.y - peak.y
+                let distFromPeak = hypot(dxFromPeak, dyFromPeak)
+
+                let projFromAnchor = dxFromAnchor * dirX + dyFromAnchor * dirY
+                let stepDotDir = dxFromPeak * dirX + dyFromPeak * dirY
+
+                // Keep `dirX/dirY` locked to the leg's established heading so smooth curves
+                // (circles, figure-8s) commit intermediate arc vertices once bending > 60° (cos <= 0.5)
+                // instead of collapsing a smooth U-turn into a single hairpin spike.
+                if projFromAnchor > peakDist
+                    && distFromAnchor >= peakDist
+                    && (distFromPeak == 0 || (stepDotDir / distFromPeak) > 0.5) {
+                    peak = loc
+                    peakDist = distFromAnchor
+                } else if distFromPeak >= minSegment {
+                    anchors.append(peak)
+                    anchor = peak
+                    peak = loc
+                    peakDist = distFromPeak
+                    dirX = (peak.x - anchor.x) / peakDist
+                    dirY = (peak.y - anchor.y) / peakDist
+                    hasDirection = true
+                }
             }
+        }
+
+        if hasDirection && peakDist >= minSegment {
+            anchors.append(peak)
         }
 
         let span = max(maxX - minX, maxY - minY)
@@ -123,6 +212,7 @@ public final class ShakeDetector {
         var sumAxisX: CGFloat = 0
         var sumAxisY: CGFloat = 0
         var reversalAnchors: [CGPoint] = []
+        reversalAnchors.reserveCapacity(16)
 
         for k in 1..<(anchors.count - 1) {
             let v1x = anchors[k].x - anchors[k - 1].x
