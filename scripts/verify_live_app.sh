@@ -39,26 +39,29 @@ if [[ ! -x "$APP_BIN" ]]; then
   exit 1
 fi
 
-echo "=== Step 2: Run --e2e-lifecycle-probe (headless AppKit, 4 content types, multi-shelf, 250 cycles) ==="
+echo "=== Step 2: Run --e2e-lifecycle-probe (headless AppKit, 4 content types, multi-shelf, Quick Actions, 250 cycles) ==="
 QUICKSHELF_HEADLESS_TEST=1 run_with_timeout 90 "$APP_BIN" --e2e-lifecycle-probe
 
 echo "=== Step 3: Verify headless idle launch, RSS (< 80 MB), and clean SIGTERM shutdown ==="
-"$APP_BIN" --headless-idle-probe >/tmp/quickshelf-live.log 2>&1 &
-APP_PID=$!
+LIVE_LOG="$(mktemp -t quickshelf-live.XXXXXX)"
+APP_PID=""
 
 cleanup() {
-  if kill -0 "$APP_PID" 2>/dev/null; then
+  if [[ -n "$APP_PID" ]] && kill -0 "$APP_PID" 2>/dev/null; then
     kill -TERM "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
   fi
-  rm -f /tmp/quickshelf-live.log
+  rm -f "$LIVE_LOG"
 }
 trap cleanup EXIT
+
+"$APP_BIN" --headless-idle-probe >"$LIVE_LOG" 2>&1 &
+APP_PID=$!
 
 sleep 1.2
 if ! kill -0 "$APP_PID" 2>/dev/null; then
   echo "Error: QuickShelf exited prematurely in GUI mode" >&2
-  cat /tmp/quickshelf-live.log >&2 || true
+  cat "$LIVE_LOG" >&2 || true
   exit 1
 fi
 
@@ -85,8 +88,9 @@ fi
 
 wait "$APP_PID"
 EXIT_CODE=$?
+APP_PID=""
 trap - EXIT
-rm -f /tmp/quickshelf-live.log
+rm -f "$LIVE_LOG"
 
 if [[ "$EXIT_CODE" -ne 0 ]]; then
   echo "Error: QuickShelf exited with non-zero code $EXIT_CODE on SIGTERM" >&2
@@ -94,7 +98,7 @@ if [[ "$EXIT_CODE" -ne 0 ]]; then
 fi
 
 echo "=== Step 4: Offline check in Sources/ ==="
-if grep -rnE "URLSession|NWConnection|CFSocket|Network\.framework" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
+if grep -rnE "URLSession|NWConnection|CFSocket|Network\.framework|WKWebView|CFNetwork|NSURLConnection|curl|wget" "$ROOT_DIR/Sources" >/dev/null 2>&1; then
   echo "Error: Unexpected networking API reference in Sources/" >&2
   exit 1
 fi
