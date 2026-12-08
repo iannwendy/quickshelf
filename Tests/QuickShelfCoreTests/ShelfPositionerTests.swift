@@ -8,8 +8,8 @@ struct ShelfPositionerTests {
     private let mainVisibleFrame = CGRect(x: 0, y: 38, width: 1440, height: 862)
     private let edgeInset: CGFloat = 8.0
 
-    private func assertWithinVisibleBounds(_ origin: CGPoint, visibleFrame: CGRect, inset: CGFloat = 8.0) {
-        let frame = CGRect(origin: origin, size: panelSize)
+    private func assertWithinVisibleBounds(_ origin: CGPoint, size: CGSize? = nil, visibleFrame: CGRect, inset: CGFloat = 8.0) {
+        let frame = CGRect(origin: origin, size: size ?? panelSize)
         #expect(frame.minX >= visibleFrame.minX + inset - 0.001)
         #expect(frame.maxX <= visibleFrame.maxX - inset + 0.001)
         #expect(frame.minY >= visibleFrame.minY + inset - 0.001)
@@ -124,5 +124,111 @@ struct ShelfPositionerTests {
         )
         #expect(origin.x == 100 + (200 - panelSize.width) * 0.5)
         #expect(origin.y == 100 + (150 - panelSize.height) * 0.5)
+    }
+
+    @Test("P1-04: safeVisibleFrame protects MacBook Notch even inside Full-Screen Spaces")
+    func safeVisibleFrameClampsNotchTop() {
+        let screenFrame = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        // Full-Screen Space: visibleFrame.maxY == screenFrame.maxY
+        let fullScreenVisible = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let safeNotched = ShelfPositioner.safeVisibleFrame(
+            for: screenFrame,
+            visibleFrame: fullScreenVisible,
+            safeAreaTop: 37
+        )
+        #expect(safeNotched.maxY == 945)
+        #expect(safeNotched.height == 945)
+
+        // Non-notched external display (safeAreaTop == 0) remains untouched
+        let nonNotchedVisible = CGRect(x: 0, y: 50, width: 2560, height: 1365)
+        let safeNonNotched = ShelfPositioner.safeVisibleFrame(
+            for: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+            visibleFrame: nonNotchedVisible,
+            safeAreaTop: 0
+        )
+        #expect(safeNonNotched == nonNotchedVisible)
+    }
+
+    @Test("computeSmartSpawnOrigin offsets diagonally from cursor without covering cursor and flips near edges")
+    func smartSpawnOriginOffsetsAndFlipsCleanly() {
+        let compactSize = CGSize(width: 196, height: 196)
+        let centerCursor = CGPoint(x: 700, y: 500)
+        let origin = ShelfPositioner.computeSmartSpawnOrigin(
+            nearCursor: centerCursor,
+            panelSize: compactSize,
+            visibleFrame: mainVisibleFrame,
+            existingFrames: []
+        )
+        let frame = CGRect(origin: origin, size: compactSize)
+        #expect(!frame.contains(centerCursor))
+        #expect(origin.x == centerCursor.x + 26.0)
+        #expect(frame.maxY == centerCursor.y - 26.0)
+        assertWithinVisibleBounds(origin, size: compactSize, visibleFrame: mainVisibleFrame, inset: 12.0)
+
+        // Near bottom-right corner -> flips left and above cursor
+        let cornerCursor = CGPoint(x: mainVisibleFrame.maxX - 40, y: mainVisibleFrame.minY + 40)
+        let flippedOrigin = ShelfPositioner.computeSmartSpawnOrigin(
+            nearCursor: cornerCursor,
+            panelSize: compactSize,
+            visibleFrame: mainVisibleFrame,
+            existingFrames: []
+        )
+        let flippedFrame = CGRect(origin: flippedOrigin, size: compactSize)
+        #expect(!flippedFrame.contains(cornerCursor))
+        #expect(flippedFrame.maxX <= cornerCursor.x - 26.0 + 0.001)
+        #expect(flippedFrame.minY >= cornerCursor.y + 26.0 - 0.001)
+        assertWithinVisibleBounds(flippedOrigin, size: compactSize, visibleFrame: mainVisibleFrame, inset: 12.0)
+    }
+
+    @Test("P1-09: computeExpandedFrame anchors top-center downward and clamps strictly inside safeVisibleFrame")
+    func expandedFrameTopCenterAnchoredAndClamped() {
+        let compact = CGRect(x: 600, y: 500, width: 196, height: 196) // top maxY = 696, midX = 698
+        let expandedSize = CGSize(width: 328, height: 420)
+        let expanded = ShelfPositioner.computeExpandedFrame(
+            from: compact,
+            targetSize: expandedSize,
+            safeVisibleFrame: mainVisibleFrame,
+            edgeInset: 10
+        )
+        #expect(abs(expanded.midX - compact.midX) < 0.001)
+        #expect(abs(expanded.maxY - compact.maxY) < 0.001)
+        assertWithinVisibleBounds(expanded.origin, size: expandedSize, visibleFrame: mainVisibleFrame, inset: 10)
+
+        // Near bottom edge -> clamps up so bottom stays above Dock
+        let lowCompact = CGRect(x: 600, y: 80, width: 196, height: 196) // maxY = 276, expanding 420 down would hit -144
+        let clampedExpanded = ShelfPositioner.computeExpandedFrame(
+            from: lowCompact,
+            targetSize: expandedSize,
+            safeVisibleFrame: mainVisibleFrame,
+            edgeInset: 10
+        )
+        assertWithinVisibleBounds(clampedExpanded.origin, size: expandedSize, visibleFrame: mainVisibleFrame, inset: 10)
+    }
+
+    @Test("P1-05: isOuterScreenEdge suppresses auto-dock on interior multi-monitor bridges")
+    func multiMonitorInteriorEdgeDetection() {
+        let leftMonitor = CGRect(x: -1920, y: 0, width: 1920, height: 1080)
+        let rightMonitor = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let screens = [leftMonitor, rightMonitor]
+
+        // Shared bridge at x = 0 (midY = 450) is NOT an outer edge on either monitor
+        #expect(ShelfPositioner.isOuterScreenEdge(.right, of: leftMonitor, atY: 450, allScreenFrames: screens) == false)
+        #expect(ShelfPositioner.isOuterScreenEdge(.left, of: rightMonitor, atY: 450, allScreenFrames: screens) == false)
+
+        // Outer edges at x = -1920 and x = 1440 ARE outer edges
+        #expect(ShelfPositioner.isOuterScreenEdge(.left, of: leftMonitor, atY: 450, allScreenFrames: screens) == true)
+        #expect(ShelfPositioner.isOuterScreenEdge(.right, of: rightMonitor, atY: 450, allScreenFrames: screens) == true)
+
+        // Above rightMonitor's top (y = 1000 > 900), leftMonitor's right edge has NO adjoining monitor -> outer edge!
+        #expect(ShelfPositioner.isOuterScreenEdge(.right, of: leftMonitor, atY: 1000, allScreenFrames: screens) == true)
+    }
+
+    @Test("P1-03: clampFrame rescues off-screen shelf after external monitor disconnect")
+    func clampFrameRecoversAfterMonitorUnplug() {
+        let strandedFrame = CGRect(x: 3000, y: 500, width: 196, height: 196)
+        let survivingScreens = [CGRect(x: 0, y: 0, width: 1440, height: 900)]
+        let rescued = ShelfPositioner.clampFrame(strandedFrame, into: survivingScreens, edgeInset: 8)
+        #expect(rescued.size == strandedFrame.size)
+        assertWithinVisibleBounds(rescued.origin, size: rescued.size, visibleFrame: survivingScreens[0], inset: 8)
     }
 }

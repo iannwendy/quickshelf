@@ -219,4 +219,105 @@ struct MultiShelfAndEdgeCaseTests {
         #expect(try Data(contentsOf: file1) == bytes1)
         #expect(try Data(contentsOf: file2) == bytes2)
     }
+
+    @Test("P0-02 & P0-07: Mixed 4-type inter-shelf drag preserves all items; self-drop blocked from detail & subviews")
+    func mixedFourTypeInterShelfAndDetailSelfDropRejection() throws {
+        ensureTestAppInitialized()
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let fileA = tempDir.appendingPathComponent("MixedTransfer.txt")
+        try Data("Mixed content".utf8).write(to: fileA)
+
+        let coordinator = AppCoordinator(shelfConfiguration: ShelfConfiguration(isHeadlessTesting: true))
+        coordinator.start(installMenuBar: false, startShakeMonitor: false)
+        defer { coordinator.stop() }
+
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let storeA = coordinator.shelfManager.openShelf(reason: .manual, cursorLocation: CGPoint(x: 300, y: 400), visibleFrame: visible)
+        let storeB = coordinator.shelfManager.openShelf(reason: .manual, cursorLocation: CGPoint(x: 700, y: 400), visibleFrame: visible)
+        let ctrlA = try #require(coordinator.shelfManager.presenter(for: storeA.id) as? ShelfWindowController)
+        let ctrlB = try #require(coordinator.shelfManager.presenter(for: storeB.id) as? ShelfWindowController)
+
+        let added = storeA.append(payloads: [
+            .file(FilePayload(url: fileA, displayName: fileA.lastPathComponent, isDirectory: false, fileSizeBytes: 13)),
+            .url(URLPayload(url: URL(string: "https://developer.apple.com")!, title: "Apple")),
+            .image(ImagePayload(pngData: makeSamplePNGData(), pixelWidth: 20, pixelHeight: 20, suggestedFileName: "pic.png")),
+            .text(TextPayload(plainText: "Mixed transfer snippet"))
+        ])
+        ctrlA.handleDropViewUpdate()
+
+        let prep = DragPayloadBuilder.prepareDragOut(items: added, sourceShelfID: storeA.id)
+        guard case .ready(let writers, _) = prep else {
+            Issue.record("Expected ready writers for all 4 items")
+            return
+        }
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+        pb.writeObjects(writers)
+
+        // P0-07: Self-drop rejected when draggingSource is ShelfDetailView (ShelfDraggingSource)
+        let selfFromDetail = TestDraggingInfo(
+            draggingDestinationWindow: ctrlA.panel,
+            draggingPasteboard: pb,
+            draggingSource: ctrlA.dropView.detailView
+        )
+        #expect(ctrlA.dropView.draggingEntered(selfFromDetail) == [])
+        #expect(ctrlA.dropView.performDragOperation(selfFromDetail) == false)
+
+        // P0-07: Self-drop rejected when draggingSource is a subview in the same window (e.g. compactStackView)
+        let selfFromStack = TestDraggingInfo(
+            draggingDestinationWindow: ctrlA.panel,
+            draggingPasteboard: pb,
+            draggingSource: ctrlA.dropView.compactStackView
+        )
+        #expect(ctrlA.dropView.draggingEntered(selfFromStack) == [])
+        #expect(ctrlA.dropView.performDragOperation(selfFromStack) == false)
+
+        // P0-02 & P0-06: Inter-shelf A -> B returns .move by default and transfers ALL 4 items intact
+        let interDrop = TestDraggingInfo(
+            draggingDestinationWindow: ctrlB.panel,
+            draggingPasteboard: pb,
+            draggingSource: ctrlA.dropView.detailView
+        )
+        #expect(ctrlB.dropView.draggingEntered(interDrop) == .move)
+        #expect(ctrlB.dropView.performDragOperation(interDrop) == true)
+        #expect(storeB.items.map(\.kind) == [.file, .url, .image, .text])
+    }
+
+    @Test("P1-03: Display unplug clamps both floating and docked shelves cleanly onto surviving screen")
+    func displayUnplugRecoveryClampsFloatingAndDockedShelves() throws {
+        ensureTestAppInitialized()
+        let coordinator = AppCoordinator(shelfConfiguration: ShelfConfiguration(isHeadlessTesting: true))
+        coordinator.start(installMenuBar: false, startShakeMonitor: false)
+        defer { coordinator.stop() }
+
+        let externalVisible = CGRect(x: 2000, y: 0, width: 1920, height: 1080)
+        let storeFloating = coordinator.shelfManager.openShelf(
+            reason: .manual,
+            cursorLocation: CGPoint(x: 3000, y: 500),
+            visibleFrame: externalVisible
+        )
+        let storeDocked = coordinator.shelfManager.openShelf(
+            reason: .manual,
+            cursorLocation: CGPoint(x: 3200, y: 500),
+            visibleFrame: externalVisible
+        )
+        let ctrlFloating = try #require(coordinator.shelfManager.presenter(for: storeFloating.id) as? ShelfWindowController)
+        let ctrlDocked = try #require(coordinator.shelfManager.presenter(for: storeDocked.id) as? ShelfWindowController)
+
+        ctrlDocked.setVisibleFrameForTesting(externalVisible)
+        ctrlDocked.dock(to: .right, animated: false)
+        #expect(ctrlDocked.isDocked == true)
+
+        // External display unplugged -> only built-in 1440x900 remains
+        let surviving = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        ctrlFloating.clampToAvailableScreens([surviving])
+        ctrlDocked.clampToAvailableScreens([surviving])
+
+        #expect(surviving.contains(ctrlFloating.currentFrame))
+        #expect(surviving.contains(ctrlDocked.currentFrame))
+        #expect(ctrlDocked.currentFrame.maxX == surviving.maxX)
+        #expect(ctrlDocked.currentFrame.size == ShelfAppearance.dockedTabSize)
+    }
 }

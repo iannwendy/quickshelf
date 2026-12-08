@@ -253,4 +253,187 @@ struct ShelfPanelLifecycleTests {
         #expect(store.items.count == 1)
         #expect(coordinator.shelfManager.stores.count == 1)
     }
+
+    @Test("P0-05: Deep hitTest across ShelfItemRowView and ShelfDropView interactive controls never moves window")
+    func deepHitTestDisablesWindowMoveOnInteractiveSubtrees() {
+        ensureTestAppInitialized()
+        let item = ShelfItem(payload: .text(TextPayload(plainText: "Drag item safely without moving shelf")))
+        let row = ShelfItemRowView(item: item, onRemove: { _ in }, onBeginDrag: { _, _ in })
+        row.frame = NSRect(x: 0, y: 0, width: 288, height: 44)
+        row.layoutSubtreeIfNeeded()
+        #expect(row.hasAmbiguousLayout == false)
+
+        // Probe icon center, title center, subtitle center, badge area, and remove button
+        let probePoints: [NSPoint] = [
+            NSPoint(x: 22, y: 22),   // icon
+            NSPoint(x: 110, y: 30),  // title
+            NSPoint(x: 110, y: 12),  // subtitle
+            NSPoint(x: 240, y: 22),  // kind badge
+            NSPoint(x: 274, y: 22)   // remove button
+        ]
+        for point in probePoints {
+            let hit = row.hitTest(point)
+            #expect(hit != nil, "Expected hit view at \(point)")
+            #expect(hit?.mouseDownCanMoveWindow == false, "Hit view \(String(describing: hit)) at \(point) must NOT allow window drag")
+        }
+
+        // Also probe compact ShelfDropView: stack center & title pill must block window drag; header grabber allows it
+        let store = ShelfStore(spawnReason: .manual, configuration: ShelfConfiguration(isHeadlessTesting: true))
+        _ = store.append(payloads: [.text(TextPayload(plainText: "Compact stack item"))])
+        let dropView = ShelfDropView(store: store, frame: NSRect(origin: .zero, size: ShelfAppearance.compactSize))
+        dropView.layoutSubtreeIfNeeded()
+        #expect(dropView.hasAmbiguousLayout == false)
+
+        let stackCenter = dropView.hitTest(NSPoint(x: 98, y: 98))
+        #expect(stackCenter?.mouseDownCanMoveWindow == false)
+
+        let titleCenter = dropView.hitTest(NSPoint(x: 98, y: 22))
+        #expect(titleCenter?.mouseDownCanMoveWindow == false)
+
+        // Top-left close button & top-right pin/more buttons must NOT move window
+        let closeHit = dropView.hitTest(NSPoint(x: 20, y: 174))
+        #expect(closeHit?.mouseDownCanMoveWindow == false)
+
+        // Center grabber bar / empty header background MUST allow moving the shelf panel
+        let grabberHit = dropView.hitTest(NSPoint(x: 98, y: 174))
+        #expect(grabberHit?.mouseDownCanMoveWindow == true)
+    }
+
+    @Test("P0-11: Escape closes ONLY the key shelf, never nukes other shelves, and respects NSTextView field editors")
+    func unifiedResponderChainEscapeAndTextEditorProtection() throws {
+        ensureTestAppInitialized()
+        let coordinator = AppCoordinator(shelfConfiguration: ShelfConfiguration(isHeadlessTesting: true))
+        coordinator.start(installMenuBar: false, startShakeMonitor: false)
+        defer { coordinator.stop() }
+
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let storeA = coordinator.shelfManager.openShelf(reason: .manual, cursorLocation: CGPoint(x: 300, y: 400), visibleFrame: visible)
+        let storeB = coordinator.shelfManager.openShelf(reason: .manual, cursorLocation: CGPoint(x: 700, y: 400), visibleFrame: visible)
+        let ctrlA = try #require(coordinator.shelfManager.presenter(for: storeA.id) as? ShelfWindowController)
+        let ctrlB = try #require(coordinator.shelfManager.presenter(for: storeB.id) as? ShelfWindowController)
+
+        _ = storeA.append(payloads: [.text(TextPayload(plainText: "Shelf A item"))])
+        _ = storeB.append(payloads: [.text(TextPayload(plainText: "Shelf B item"))])
+
+        // 1. Esc on Shelf A when Detail View is expanded collapses Detail View first without closing Shelf A or B
+        ctrlA.setDetailExpanded(true, animated: false)
+        #expect(ctrlA.isDetailExpanded == true)
+        ctrlA.panel.cancelOperation(nil)
+        #expect(ctrlA.isDetailExpanded == false)
+        #expect(coordinator.shelfManager.stores.count == 2)
+
+        // 2. Esc on Shelf A when Command Bar is open dismisses Command Bar only
+        ctrlA.dropView.openCommandBar()
+        #expect(ctrlA.dropView.commandBar.isShown == true)
+        ctrlA.panel.cancelOperation(nil)
+        #expect(ctrlA.dropView.commandBar.isShown == false)
+        #expect(coordinator.shelfManager.stores.count == 2)
+
+        // 3. When an NSTextView field editor is firstResponder, Esc/Space/Tab/Delete/Cmd+V do NOT affect the shelf!
+        let textView = NSTextView(frame: NSRect(x: 0, y: 0, width: 120, height: 22))
+        ctrlA.panel.contentView?.addSubview(textView)
+        #expect(ctrlA.panel.makeFirstResponder(textView) == true)
+        #expect(ctrlA.panel.firstResponder === textView)
+
+        let makeKey = { (keyCode: UInt16, chars: String, mods: NSEvent.ModifierFlags) -> NSEvent in
+            NSEvent.keyEvent(
+                with: .keyDown,
+                location: .zero,
+                modifierFlags: mods,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: ctrlA.panel.windowNumber,
+                context: nil,
+                characters: chars,
+                charactersIgnoringModifiers: chars,
+                isARepeat: false,
+                keyCode: keyCode
+            )!
+        }
+
+        // Space, Tab, Delete, Cmd+V should all be ignored by shelf shortcuts while editing text
+        ctrlA.panel.keyDown(with: makeKey(49, " ", []))
+        #expect(ctrlA.quickLookCoordinator.isPreviewActive == false)
+        ctrlA.panel.keyDown(with: makeKey(48, "\t", []))
+        #expect(ctrlA.isDetailExpanded == false)
+        ctrlA.panel.keyDown(with: makeKey(51, "\u{7F}", []))
+        #expect(storeA.items.count == 1)
+
+        // Esc ends editing ONLY, keeping Shelf A and Shelf B open!
+        ctrlA.panel.cancelOperation(nil)
+        #expect(coordinator.shelfManager.stores.count == 2)
+        #expect(ctrlA.isPresented == true)
+        textView.removeFromSuperview()
+
+        // 4. Esc on compact Shelf A now closes ONLY Shelf A; Shelf B remains open!
+        ctrlA.panel.cancelOperation(nil)
+        #expect(coordinator.shelfManager.store(for: storeA.id) == nil)
+        #expect(coordinator.shelfManager.store(for: storeB.id) != nil)
+        #expect(ctrlB.isPresented == true)
+    }
+
+    @Test("P0-12: Post-close refreshItems and drag/toast mutations are cleanly suppressed")
+    func postCloseMutationsDoNotResurrectUI() throws {
+        ensureTestAppInitialized()
+        let coordinator = AppCoordinator(shelfConfiguration: ShelfConfiguration(isHeadlessTesting: true))
+        coordinator.start(installMenuBar: false, startShakeMonitor: false)
+        defer { coordinator.stop() }
+
+        let store = coordinator.shelfManager.openShelf(
+            reason: .manual,
+            cursorLocation: CGPoint(x: 400, y: 400),
+            visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
+        )
+        let ctrl = try #require(coordinator.shelfManager.presenter(for: store.id) as? ShelfWindowController)
+        let dropView = ctrl.dropView
+
+        _ = store.append(payloads: [.text(TextPayload(plainText: "Only item"))])
+        dropView.refreshItems()
+
+        // Removing the last item closes the unpinned shelf
+        dropView.handleDragOutCompletion(for: [store.items[0].id], operation: .move)
+        #expect(ctrl.isPresented == false)
+        #expect(ctrl.panel.contentView == nil)
+
+        // Subsequent calls on the detached dropView must be safe no-ops
+        dropView.refreshItems()
+        dropView.showValidationError("Should not show after close")
+        #expect(dropView.lastValidationError == nil)
+        #expect(dropView.toastBanner.isShowing == false)
+    }
+
+    @Test("Wave 3 QA: autoDismissEmptyShelf == false keeps shake shelf open past grace timeout and hides empty chevron")
+    func autoDismissEmptyShelfDisabledAndEmptyTitlePolish() throws {
+        ensureTestAppInitialized()
+        let shelfConfig = ShelfConfiguration(
+            autoDismissEmptyShelf: false,
+            emptyShakeGraceDuration: 0.05,
+            isHeadlessTesting: true
+        )
+        let coordinator = AppCoordinator(shelfConfiguration: shelfConfig)
+        coordinator.start(installMenuBar: false, startShakeMonitor: false)
+        defer { coordinator.stop() }
+
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let store = coordinator.shelfManager.openShelf(
+            reason: .shake,
+            cursorLocation: CGPoint(x: 420, y: 420),
+            visibleFrame: visible
+        )
+        let ctrl = try #require(coordinator.shelfManager.presenter(for: store.id) as? ShelfWindowController)
+
+        // Empty shelf shows "Empty Shelf" (not duplicated "Drop files here") and hides expand chevron
+        #expect(ctrl.dropView.titleButton.titleText == "Empty Shelf")
+        #expect(ctrl.dropView.titleButton.showsExpandChevron == false)
+
+        // Drain well past emptyShakeGraceDuration (0.05s) -> shelf MUST remain open
+        drainMainRunLoop(for: 0.16)
+        #expect(coordinator.shelfManager.stores.count == 1)
+        #expect(ctrl.isPresented == true)
+
+        // Adding an item restores the expand chevron and item count/title
+        _ = store.append(payloads: [.text(TextPayload(plainText: "Kept open"))])
+        ctrl.handleDropViewUpdate()
+        #expect(ctrl.dropView.titleButton.showsExpandChevron == true)
+        #expect(ctrl.dropView.titleButton.titleText != "Empty Shelf")
+    }
 }

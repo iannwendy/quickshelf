@@ -146,4 +146,106 @@ struct MemoryStabilityTests {
         let maxAllowedGrowthBytes: Int64 = 48 * 1024 * 1024 // 48 MB strict upper bound over 260 populated cycles
         #expect(deltaBytes < maxAllowedGrowthBytes, "RSS grew by \(deltaBytes / (1024 * 1024)) MB (baseline \(baselineRSS), final \(finalRSS))")
     }
+
+    @Test("P1-09: 150 full Dropover cycles (detail Grid/List + dock/undock + Quick Look + Command Bar) leak zero objects")
+    func fullDropoverLifecycleCyclesLeakZeroObjects() throws {
+        ensureTestAppInitialized()
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("QuickShelfDropoverMem-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let sampleFile = tempDir.appendingPathComponent("report.txt")
+        try Data("Dropover lifecycle test".utf8).write(to: sampleFile)
+        let samplePNG = makeSamplePNGData()
+
+        let coordinator = AppCoordinator(shelfConfiguration: ShelfConfiguration(isHeadlessTesting: true))
+        coordinator.start(installMenuBar: false, startShakeMonitor: false)
+        defer { coordinator.stop() }
+
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+
+        struct FullProbe {
+            weak var controller: ShelfWindowController?
+            weak var panel: ShelfPanel?
+            weak var dropView: ShelfDropView?
+            weak var detailView: ShelfDetailView?
+            weak var dockController: ShelfDockController?
+            weak var quickLook: QuickLookCoordinator?
+            weak var store: ShelfStore?
+        }
+
+        var probes: [FullProbe] = []
+
+        for cycle in 0..<150 {
+            autoreleasepool {
+                let store = coordinator.shelfManager.openShelf(
+                    reason: .manual,
+                    cursorLocation: CGPoint(x: 420 + CGFloat(cycle % 8) * 10, y: 460),
+                    visibleFrame: visible
+                )
+                guard let ctrl = coordinator.shelfManager.presenter(for: store.id) as? ShelfWindowController else {
+                    return
+                }
+                ctrl.setVisibleFrameForTesting(visible)
+
+                if cycle.isMultiple(of: 10) || cycle >= 140 {
+                    probes.append(FullProbe(
+                        controller: ctrl,
+                        panel: ctrl.panel,
+                        dropView: ctrl.dropView,
+                        detailView: ctrl.dropView.detailView,
+                        dockController: ctrl.dockController,
+                        quickLook: ctrl.quickLookCoordinator,
+                        store: store
+                    ))
+                }
+
+                _ = store.append(payloads: [
+                    .file(FilePayload(url: sampleFile, displayName: sampleFile.lastPathComponent, isDirectory: false, fileSizeBytes: 23)),
+                    .text(TextPayload(plainText: "Cycle \(cycle) note")),
+                    .image(ImagePayload(pngData: samplePNG, pixelWidth: 32, pixelHeight: 32, suggestedFileName: "img\(cycle).png")),
+                    .url(URLPayload(url: URL(string: "https://example.com/\(cycle)")!, title: "Link \(cycle)"))
+                ])
+                ctrl.handleDropViewUpdate()
+
+                // Exercise Detail View Grid & List + selection
+                ctrl.setDetailExpanded(true, animated: false)
+                ctrl.dropView.detailView.selectAll()
+                ctrl.dropView.detailView.layoutMode = .list
+                ctrl.dropView.layoutSubtreeIfNeeded()
+
+                // Exercise Command Bar & Quick Look
+                ctrl.dropView.openCommandBar()
+                ctrl.quickLookCoordinator.openPreview(for: [store.items[0]], selectedIndex: 0)
+
+                // Exercise Dock -> Undock -> Mid-transition Close
+                ctrl.dock(to: cycle.isMultiple(of: 2) ? .left : .right, animated: false)
+                ctrl.undock(animated: false)
+                ctrl.setDetailExpanded(false, animated: false)
+
+                coordinator.shelfManager.closeShelf(id: store.id)
+            }
+
+            if cycle.isMultiple(of: 20) {
+                drainRunLoopBriefly()
+            }
+        }
+
+        for _ in 0..<12 {
+            drainRunLoopBriefly()
+        }
+
+        #expect(coordinator.shelfManager.stores.isEmpty)
+        for (idx, probe) in probes.enumerated() {
+            #expect(probe.controller == nil, "ShelfWindowController leaked at probe \(idx)")
+            #expect(probe.panel == nil, "ShelfPanel leaked at probe \(idx)")
+            #expect(probe.dropView == nil, "ShelfDropView leaked at probe \(idx)")
+            #expect(probe.detailView == nil, "ShelfDetailView leaked at probe \(idx)")
+            #expect(probe.dockController == nil, "ShelfDockController leaked at probe \(idx)")
+            #expect(probe.quickLook == nil, "QuickLookCoordinator leaked at probe \(idx)")
+            #expect(probe.store == nil, "ShelfStore leaked at probe \(idx)")
+        }
+    }
 }

@@ -104,4 +104,95 @@ struct ShakeDetectorRegressionTests {
         }
         #expect(retriggered)
     }
+
+    @Test("P0-08: Minor backward HID/systemUptime clock skew (-3ms) does NOT wipe active shake stroke")
+    func minorClockSkewPreservesActiveShakeStroke() throws {
+        let detector = ShakeDetector()
+        // Interleave -3ms out-of-order stale HID events mid-shake
+        let stream: [(CGFloat, CGFloat, TimeInterval)] = [
+            (200, 300, 10.000),
+            (280, 301, 10.050),
+            (260, 300, 10.047), // -3ms stale HID sample -> must be ignored without clearing stroke!
+            (195, 299, 10.100),
+            (220, 300, 10.095), // -5ms stale HID sample -> must be ignored!
+            (285, 302, 10.150),
+            (190, 298, 10.200)
+        ]
+
+        var triggeredLatency: TimeInterval?
+        for (x, y, t) in stream {
+            if case .triggered(_, let latency, let reversals) = detector.process(
+                ShakeSample(location: CGPoint(x: x, y: y), timestamp: t, isLeftButtonDown: true, isDragActive: true)
+            ) {
+                #expect(reversals >= 3)
+                triggeredLatency = latency
+                break
+            }
+        }
+
+        let latency = try #require(triggeredLatency)
+        #expect(latency <= 0.30)
+    }
+
+    @Test("P0-09: Realistic 42pt Trackpad shake at 60Hz triggers cleanly without peak clipping")
+    func trackpad42pt60HzShakeTriggersOnMediumAndHigh() {
+        // Sinusoidal 42pt peak-to-peak shake sampled at 60Hz (dt = 1/60s)
+        // Frequency 4.5Hz -> 2 full back-and-forth cycles (4 legs, 3 reversals) across 27 frames (~0.43s)
+        let dt = 1.0 / 60.0
+        var samples: [ShakeSample] = []
+        for frame in 0..<27 {
+            let t = 2.0 + Double(frame) * dt
+            let phase = 2.0 * Double.pi * 4.5 * (Double(frame) * dt)
+            let x = 400.0 + 21.0 * CGFloat(1.0 - cos(phase)) // spans exactly 400.0 ... 442.0 (42pt peak-to-peak)
+            samples.append(ShakeSample(location: CGPoint(x: x, y: 350.0), timestamp: t, isLeftButtonDown: true, isDragActive: true))
+        }
+
+        for sensitivity in [ShakeSensitivity.medium, ShakeSensitivity.high] {
+            let detector = ShakeDetector(configuration: sensitivity.shakeConfiguration)
+            var triggered = false
+            for sample in samples {
+                if case .triggered(_, let latency, let reversals) = detector.process(sample) {
+                    #expect(latency <= 0.45)
+                    #expect(reversals >= 3)
+                    triggered = true
+                    break
+                }
+            }
+            #expect(triggered, "Expected 42pt 60Hz Trackpad shake to trigger under \(sensitivity.displayName) sensitivity")
+        }
+
+        // Low sensitivity (vigorous: minPeakToPeakSpan=48, minReversals=4) rejects a gentle 42pt shake
+        let lowDetector = ShakeDetector(configuration: ShakeSensitivity.low.shakeConfiguration)
+        for sample in samples {
+            #expect(lowDetector.process(sample) == .none)
+        }
+    }
+
+    @Test("P0-09: 1000Hz gaming mouse stream (450 samples in 0.45s) triggers cleanly in < 5ms CPU time")
+    func gamingMouse1000HzPerformanceAndTrigger() {
+        let detector = ShakeDetector()
+        var samples: [ShakeSample] = []
+        samples.reserveCapacity(450)
+
+        // Generate 450 samples at 1000Hz (1ms apart) oscillating smoothly across 80pt at 5Hz
+        for i in 0..<450 {
+            let t = 5.0 + Double(i) * 0.001
+            let phase = 2.0 * Double.pi * 5.0 * (Double(i) * 0.001)
+            let x = 500.0 + 40.0 * CGFloat(sin(phase))
+            samples.append(ShakeSample(location: CGPoint(x: x, y: 400.0), timestamp: t, isLeftButtonDown: true, isDragActive: true))
+        }
+
+        let start = CFAbsoluteTimeGetCurrent()
+        var triggered = false
+        for sample in samples {
+            if case .triggered = detector.process(sample) {
+                triggered = true
+                break
+            }
+        }
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1000.0
+
+        #expect(triggered)
+        #expect(elapsedMs < 5.0, "1000Hz mouse stream processing took \(elapsedMs)ms (limit 5ms)")
+    }
 }

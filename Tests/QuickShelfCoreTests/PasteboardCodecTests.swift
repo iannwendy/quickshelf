@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
+import ImageIO
 import Testing
+import UniformTypeIdentifiers
 @testable import QuickShelfCore
 
 @Suite("PasteboardCodec Tests")
@@ -19,7 +21,7 @@ struct PasteboardCodecTests {
         return dir
     }
 
-    private func makeSamplePNGData(width: Int = 24, height: Int = 18) -> Data {
+    private func makeSampleBitmap(width: Int = 24, height: Int = 18) -> NSBitmapImageRep {
         let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
             pixelsWide: width,
@@ -37,7 +39,31 @@ struct PasteboardCodecTests {
         NSColor.systemBlue.setFill()
         NSBezierPath(rect: NSRect(x: 0, y: 0, width: width, height: height)).fill()
         NSGraphicsContext.restoreGraphicsState()
-        return rep.representation(using: .png, properties: [:])!
+        return rep
+    }
+
+    private func makeSamplePNGData(width: Int = 24, height: Int = 18) -> Data {
+        makeSampleBitmap(width: width, height: height).representation(using: .png, properties: [:])!
+    }
+
+    private func makeEncodedImageData(utType: UTType, width: Int = 20, height: Int = 16) -> Data? {
+        guard let cgImage = makeSampleBitmap(width: width, height: height).cgImage else {
+            return nil
+        }
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            mutableData as CFMutableData,
+            utType.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest), mutableData.length > 0 else {
+            return nil
+        }
+        return mutableData as Data
     }
 
     @Test("Decodes files, nested directories, symlinks, and Vietnamese NFC/NFD special filenames")
@@ -99,6 +125,45 @@ struct PasteboardCodecTests {
         }
     }
 
+    @Test("P0-01: Resolves Finder fileReferenceURL and deduplicates against NFD NSFilenamesPboardType without phantom /.file/id=")
+    func resolvesFileReferenceURLAndDeduplicatesNFD() throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let vietnameseName = "Báo cáo quý 4 — Tiếng Việt.txt".precomposedStringWithCanonicalMapping
+        let fileURL = tempDir.appendingPathComponent(vietnameseName)
+        try Data("Finder file reference payload".utf8).write(to: fileURL)
+
+        let cfFileRef = try #require(CFURLCreateFileReferenceURL(nil, fileURL as CFURL, nil)?.takeRetainedValue())
+        let fileRefString = CFURLGetString(cfFileRef) as String
+        #expect(fileRefString.contains("/.file/id="))
+
+        try withUniquePasteboard { pb in
+            pb.clearContents()
+            let item1 = NSPasteboardItem()
+            item1.setString(fileRefString, forType: .fileURL)
+
+            let nfdPath = fileURL.path.decomposedStringWithCanonicalMapping
+            let nfdURL = URL(fileURLWithPath: nfdPath)
+            let item2 = NSPasteboardItem()
+            item2.setString(nfdURL.absoluteString, forType: .fileURL)
+
+            pb.writeObjects([item1, item2])
+            // Also attach legacy pasteboard-level NSFilenamesPboardType with NFD path
+            pb.setPropertyList([nfdPath], forType: NSPasteboard.PasteboardType("NSFilenamesPboardType"))
+
+            let payloads = PasteboardCodec.readPayloads(from: pb)
+            #expect(payloads.count == 1)
+            guard case .file(let decoded) = payloads[0] else {
+                Issue.record("Expected single .file payload")
+                return
+            }
+            #expect(!decoded.url.path.contains("/.file/id="))
+            #expect(FilePayload.canonicalDedupPath(for: decoded.url) == FilePayload.canonicalDedupPath(for: fileURL))
+            #expect(FileManager.default.fileExists(atPath: decoded.url.path))
+        }
+    }
+
     @Test("File URL takes priority over thumbnail image on pasteboard")
     func fileURLWinsOverImageRepresentation() throws {
         let tempDir = try makeTempDir()
@@ -122,6 +187,76 @@ struct PasteboardCodecTests {
                 return
             }
             #expect(filePayload.url.path == pngFile.path)
+        }
+    }
+
+    @Test("P0-02/P0-03: Image data beats .URL on browser <img> drags carrying both PNG/JPEG and src URL")
+    func imageWinsOverURLOnBrowserImageDrag() throws {
+        let pngData = makeSamplePNGData(width: 40, height: 30)
+        try withUniquePasteboard { pb in
+            pb.clearContents()
+            let item = NSPasteboardItem()
+            item.setData(pngData, forType: .png)
+            item.setString("https://cdn.example.com/hero.png", forType: .URL)
+            item.setString("Hero Banner", forType: NSPasteboard.PasteboardType("public.url-name"))
+            pb.writeObjects([item])
+
+            let payloads = PasteboardCodec.readPayloads(from: pb)
+            #expect(payloads.count == 1)
+            guard case .image(let img) = payloads[0] else {
+                Issue.record("Expected .image to win over .url for browser <img> drag")
+                return
+            }
+            #expect(img.pixelWidth == 40)
+            #expect(img.pixelHeight == 30)
+            #expect(img.suggestedFileName == "Hero Banner.png")
+        }
+
+        if let jpegData = makeEncodedImageData(utType: .jpeg, width: 28, height: 22) {
+            try withUniquePasteboard { pb in
+                pb.clearContents()
+                let item = NSPasteboardItem()
+                item.setData(jpegData, forType: NSPasteboard.PasteboardType("public.jpeg"))
+                item.setString("https://cdn.example.com/photo.jpg", forType: .URL)
+                pb.writeObjects([item])
+
+                let payloads = PasteboardCodec.readPayloads(from: pb)
+                #expect(payloads.count == 1)
+                guard case .image(let img) = payloads[0] else {
+                    Issue.record("Expected JPEG .image to win over .url")
+                    return
+                }
+                #expect(img.pixelWidth == 28)
+                #expect(img.pixelHeight == 22)
+            }
+        }
+    }
+
+    @Test("P2-03: Mixed pasteboard with PNG, JPEG, and GIF decodes every image item via ImageIO")
+    func decodesMixedImageFormatsPerItem() throws {
+        let pngData = makeSamplePNGData(width: 16, height: 12)
+        let jpegData = try #require(makeEncodedImageData(utType: .jpeg, width: 20, height: 14))
+        let gifData = try #require(makeEncodedImageData(utType: .gif, width: 24, height: 18))
+
+        try withUniquePasteboard { pb in
+            pb.clearContents()
+            let i1 = NSPasteboardItem()
+            i1.setData(pngData, forType: .png)
+            let i2 = NSPasteboardItem()
+            i2.setData(jpegData, forType: NSPasteboard.PasteboardType("public.jpeg"))
+            let i3 = NSPasteboardItem()
+            i3.setData(gifData, forType: NSPasteboard.PasteboardType("com.compuserve.gif"))
+            pb.writeObjects([i1, i2, i3])
+
+            let payloads = PasteboardCodec.readPayloads(from: pb)
+            #expect(payloads.count == 3)
+            for payload in payloads {
+                guard case .image(let img) = payload else {
+                    Issue.record("Expected .image for all 3 formats")
+                    return
+                }
+                #expect(!img.pngData.isEmpty)
+            }
         }
     }
 
@@ -184,6 +319,85 @@ struct PasteboardCodecTests {
         }
     }
 
+    @Test("P2-01 & P2-02: Rejects whitespace-only text and dangerous javascript:/about:blank URLs")
+    func rejectsWhitespaceAndDangerousURLSchemes() throws {
+        try withUniquePasteboard { pb in
+            pb.clearContents()
+            pb.setString("   \n\t   \r\n ", forType: .string)
+            #expect(PasteboardCodec.readPayloads(from: pb).isEmpty)
+            #expect(PasteboardCodec.hasSupportedContent(on: pb) == false)
+        }
+
+        try withUniquePasteboard { pb in
+            pb.clearContents()
+            let jsItem = NSPasteboardItem()
+            jsItem.setString("javascript:alert(1)", forType: .URL)
+            let aboutItem = NSPasteboardItem()
+            aboutItem.setString("about:blank", forType: .URL)
+            let jsText = NSPasteboardItem()
+            jsText.setString("javascript:void(0)", forType: .string)
+            pb.writeObjects([jsItem, aboutItem, jsText])
+
+            #expect(PasteboardCodec.readPayloads(from: pb).isEmpty)
+            #expect(PasteboardCodec.hasSupportedContent(on: pb) == false)
+        }
+    }
+
+    @Test("P1-13: Classifies macOS packages (.app/.rtfd) and offloaded .icloud placeholders accurately")
+    func detectsPackagesAndICloudPlaceholders() throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let appBundle = tempDir.appendingPathComponent("SampleTool.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: appBundle, withIntermediateDirectories: true)
+
+        let rtfdPackage = tempDir.appendingPathComponent("Notes.rtfd", isDirectory: true)
+        try FileManager.default.createDirectory(at: rtfdPackage, withIntermediateDirectories: true)
+
+        let icloudStub = tempDir.appendingPathComponent(".Proposal.pdf.icloud")
+        try Data("stub".utf8).write(to: icloudStub)
+
+        let appPayload = PasteboardCodec.makeFilePayload(url: appBundle)
+        #expect(appPayload.isPackage == true)
+        #expect(ShelfItem(payload: .file(appPayload)).subtitle == "App")
+
+        let rtfdPayload = PasteboardCodec.makeFilePayload(url: rtfdPackage)
+        #expect(rtfdPayload.isPackage == true)
+        #expect(ShelfItem(payload: .file(rtfdPayload)).subtitle != "Folder")
+
+        let icloudPayload = PasteboardCodec.makeFilePayload(url: icloudStub)
+        #expect(icloudPayload.isICloudPlaceholder == true)
+        #expect(ShelfItem(payload: .file(icloudPayload)).subtitle == "Not downloaded from iCloud")
+    }
+
+    @Test("P0-04: sanitizeFileName neutralizes path traversal, illegal chars, leading dots, and caps UTF-8 bytes <= 200")
+    func sanitizesHostileAndLongFilenames() {
+        let traversal = PasteboardCodec.sanitizeFileName("../../a/b:c.png", defaultBase: "Image", requiredExtension: "png")
+        #expect(!traversal.contains("/"))
+        #expect(!traversal.contains(":"))
+        #expect(!traversal.contains(".."))
+        #expect(!traversal.hasPrefix("."))
+        #expect(traversal.hasSuffix(".png"))
+
+        let hidden = PasteboardCodec.sanitizeFileName(".secret\u{0000}name", defaultBase: "Item", requiredExtension: "txt")
+        #expect(!hidden.hasPrefix("."))
+        #expect(!hidden.contains("\0"))
+        #expect(hidden.hasSuffix(".txt"))
+
+        let empty = PasteboardCodec.sanitizeFileName("///:::...", defaultBase: "Image", requiredExtension: "png")
+        #expect(empty == "Image.png")
+
+        let longVietnamese = String(repeating: "Tài liệu thử nghiệm tiếng Việt ", count: 15) + ".png"
+        let capped = PasteboardCodec.sanitizeFileName(longVietnamese, defaultBase: "Image", requiredExtension: "png")
+        #expect(capped.utf8.count <= 200)
+        #expect(capped.hasSuffix(".png"))
+        #expect(!capped.isEmpty)
+
+        // Benign Vietnamese filename remains intact
+        let benign = PasteboardCodec.sanitizeFileName("Ảnh thử nghiệm.png", defaultBase: "Image", requiredExtension: "png")
+        #expect(benign == "Ảnh thử nghiệm.png")
+    }
+
     @Test("Decodes PNG, TIFF, and NSImage pasteboard payloads")
     func readsImagesFromPNGTIFFAndNSImage() throws {
         let pngData = makeSamplePNGData(width: 32, height: 20)
@@ -205,6 +419,7 @@ struct PasteboardCodecTests {
             #expect(img.pixelWidth == 32)
             #expect(img.pixelHeight == 20)
             #expect(img.suggestedFileName == "Screenshot.png")
+            #expect(PasteboardCodec.hasSupportedContent(on: pb) == true)
         }
 
         // TIFF -> converted to valid PNG
@@ -242,6 +457,7 @@ struct PasteboardCodecTests {
                 .url(URLPayload(url: URL(string: "https://swift.org/testing")!, title: "Swift Testing"))
             ])
             #expect(PasteboardCodec.readSourceShelfID(from: pb) == shelfID)
+            #expect(PasteboardCodec.hasSupportedContent(on: pb) == true)
         }
 
         try withUniquePasteboard { pb in
