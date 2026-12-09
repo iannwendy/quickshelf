@@ -553,13 +553,16 @@ public final class ShelfSurfaceView: NSView {
             dropGlowLayer.opacity = 1.0
             if ShelfMotion.shouldAnimate {
                 if dropGlowLayer.animation(forKey: Self.dropGlowPulseKey) == nil {
-                    let pulse = CABasicAnimation(keyPath: "opacity")
+                    let pulse = ShelfMotion.makeBasic(
+                        keyPath: "opacity",
+                        duration: 1.0,
+                        timingFunction: CAMediaTimingFunction(name: .easeInEaseOut),
+                        ambient: true
+                    )
                     pulse.fromValue = 0.58
                     pulse.toValue = 0.98
-                    pulse.duration = 1.0
                     pulse.autoreverses = true
                     pulse.repeatCount = .infinity
-                    pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                     dropGlowLayer.add(pulse, forKey: Self.dropGlowPulseKey)
                 }
             } else {

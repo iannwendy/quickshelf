@@ -174,6 +174,9 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
 
     public func windowWillClose(_ notification: Notification) {
         stopActiveShortcutRecording()
+        if let window {
+            ShelfMotion.cancelWindowFrameAnimation(for: window)
+        }
     }
 
     // MARK: - Private Tab Management
@@ -211,8 +214,21 @@ public final class SettingsWindowController: NSWindowController, NSToolbarDelega
             targetFrame.size = newFrameSize
 
             if animated && ShelfMotion.shouldAnimate {
-                window.setFrame(targetFrame, display: true, animate: true)
+                nextView.wantsLayer = true
+                if let tabLayer = nextView.layer {
+                    let fade = ShelfMotion.makeBasic(
+                        keyPath: "opacity",
+                        duration: 0.13,
+                        timingFunction: CAMediaTimingFunction(name: .easeOut)
+                    )
+                    fade.fromValue = 0.0
+                    fade.toValue = 1.0
+                    tabLayer.opacity = 1.0
+                    tabLayer.add(fade, forKey: "quickshelf.settingsTabFade")
+                }
+                ShelfMotion.animateWindowFrame(window, to: targetFrame, duration: 0.22, dampingFraction: 0.92)
             } else {
+                ShelfMotion.cancelWindowFrameAnimation(for: window)
                 window.setFrame(targetFrame, display: !effectiveHeadless, animate: false)
             }
             hostContainerView.layoutSubtreeIfNeeded()

@@ -79,6 +79,7 @@ public final class CommandBarPopover: NSObject, NSTextFieldDelegate, NSTableView
     public override init() {
         self.surfaceView = ShelfSurfaceView(cornerRadius: 14, shelfColor: .neutral)
         let host = CommandBarHostView(frame: NSRect(x: 0, y: 0, width: Self.preferredWidth, height: 260))
+        host.autoresizingMask = [.width, .height]
         self.contentView = host
         super.init()
         host.onAppearanceChanged = { [weak self] in
@@ -209,17 +210,40 @@ public final class CommandBarPopover: NSObject, NSTextFieldDelegate, NSTableView
         let clampedFrame = ShelfPositioner.clampFrame(rawFrame, into: [screenFrame], edgeInset: 8)
 
         let panel = ensurePanel(frame: clampedFrame, ownerLevel: parentWindow.level)
+        ShelfMotion.cancelWindowFrameAnimation(for: panel)
         panel.setFrame(clampedFrame, display: true)
         contentView.frame = NSRect(origin: .zero, size: clampedFrame.size)
         panel.contentView = contentView
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(searchField)
+
+        if ShelfMotion.shouldAnimate, let rootLayer = contentView.layer {
+            let startTransform = ShelfMotion.centeredTransform(for: rootLayer, scale: 0.96, translateY: 6.0)
+            let spring = ShelfMotion.makeSpring(keyPath: "transform", mass: 1.0, stiffness: 420, damping: 26)
+            spring.fromValue = NSValue(caTransform3D: startTransform)
+            spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+            let fade = ShelfMotion.makeBasic(
+                keyPath: "opacity",
+                duration: 0.12,
+                timingFunction: CAMediaTimingFunction(name: .easeOut)
+            )
+            fade.fromValue = 0.0
+            fade.toValue = 1.0
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            rootLayer.transform = CATransform3DIdentity
+            rootLayer.opacity = 1.0
+            rootLayer.add(spring, forKey: "quickshelf.commandBar.popIn")
+            rootLayer.add(fade, forKey: "quickshelf.commandBar.fadeIn")
+            CATransaction.commit()
+        }
     }
 
     public func dismiss() {
         let wasShown = isShown
         isShown = false
         if let panel = popoverPanel {
+            ShelfMotion.cancelWindowFrameAnimation(for: panel)
             panel.orderOut(nil)
             panel.contentView = nil
             panel.close()
@@ -341,10 +365,11 @@ public final class CommandBarPopover: NSObject, NSTextFieldDelegate, NSTableView
             let newHeight = computedHeight(forRowCount: filteredEntries.count)
             var frame = panel.frame
             let delta = newHeight - frame.height
-            frame.origin.y -= delta
-            frame.size.height = newHeight
-            panel.setFrame(frame, display: true)
-            contentView.frame = NSRect(origin: .zero, size: frame.size)
+            if abs(delta) > 0.5 {
+                frame.origin.y -= delta
+                frame.size.height = newHeight
+                ShelfMotion.animateWindowFrame(panel, to: frame, duration: 0.16, dampingFraction: 0.94)
+            }
         }
     }
 

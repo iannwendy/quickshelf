@@ -341,6 +341,7 @@ private final class NotchZoneHost {
         pillView.onPromisesDropped = nil
         pillView.prepareForTeardown()
 
+        ShelfMotion.cancelWindowFrameAnimation(for: panel)
         panel.ignoresMouseEvents = true
         panel.orderOut(nil)
         panel.contentView = nil
@@ -359,14 +360,11 @@ private final class NotchZoneHost {
         }
 
         if shouldAnimate {
-            let duration: TimeInterval = expanded ? 0.24 : 0.18
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = duration
-                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
-                panel.animator().setFrame(targetFrame, display: true)
-            }
+            let duration: TimeInterval = expanded ? 0.22 : 0.17
+            ShelfMotion.animateWindowFrame(panel, to: targetFrame, duration: duration, dampingFraction: 0.88)
             pillView.setHoverState(expanded, animated: true)
         } else {
+            ShelfMotion.cancelWindowFrameAnimation(for: panel)
             panel.setFrame(targetFrame, display: !isHeadless)
             pillView.setHoverState(expanded, animated: false)
         }
@@ -480,29 +478,49 @@ private final class NotchDropPillView: NSView {
             && !ShelfMotion.reduceMotion
 
         if shouldAnimate {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = hovered ? 0.18 : 0.12
-                contentStack.animator().alphaValue = hovered ? 1.0 : 0.0
+            contentStack.wantsLayer = true
+            let targetOpacity: Float = hovered ? 1.0 : 0.0
+            if let stackLayer = contentStack.layer {
+                let fade = ShelfMotion.makeBasic(
+                    keyPath: "opacity",
+                    duration: hovered ? 0.16 : 0.11,
+                    timingFunction: CAMediaTimingFunction(name: .easeOut)
+                )
+                fade.fromValue = stackLayer.presentation()?.opacity ?? stackLayer.opacity
+                fade.toValue = targetOpacity
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                contentStack.alphaValue = CGFloat(targetOpacity)
+                stackLayer.opacity = targetOpacity
+                stackLayer.add(fade, forKey: "notchContentFade")
+                CATransaction.commit()
+            } else {
+                contentStack.alphaValue = CGFloat(targetOpacity)
             }
+
             if hovered {
                 if bounds.width > 0 && bounds.height > 0 {
-                    let spring = CASpringAnimation(keyPath: "transform.scale")
+                    let spring = ShelfMotion.makeSpring(
+                        keyPath: "transform.scale",
+                        mass: 1.0,
+                        stiffness: 380.0,
+                        damping: 24.0
+                    )
                     spring.fromValue = 0.96
                     spring.toValue = 1.0
-                    spring.mass = 1.0
-                    spring.stiffness = 360.0
-                    spring.damping = 24.0
-                    spring.duration = spring.settlingDuration
                     pillContainerLayer.add(spring, forKey: "notchHoverSpring")
                 }
 
-                let pulse = CABasicAnimation(keyPath: "opacity")
+                let pulse = ShelfMotion.makeBasic(
+                    keyPath: "opacity",
+                    duration: 0.9,
+                    timingFunction: CAMediaTimingFunction(name: .easeInEaseOut),
+                    ambient: true
+                )
                 pulse.fromValue = 0.55
                 pulse.toValue = 0.98
-                pulse.duration = 0.9
                 pulse.autoreverses = true
                 pulse.repeatCount = .infinity
-                pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 glowRimLayer.add(pulse, forKey: "notchGlowPulse")
                 outerGlowLayer.add(pulse, forKey: "notchGlowPulse")
             } else {

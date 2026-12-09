@@ -251,10 +251,13 @@ public final class ShelfToastBanner: NSView {
         } else if ShelfMotion.reduceMotion {
             alphaValue = 1.0
             layer?.transform = CATransform3DIdentity
-            let fade = CABasicAnimation(keyPath: "opacity")
+            let fade = ShelfMotion.makeBasic(
+                keyPath: "opacity",
+                duration: 0.10,
+                timingFunction: CAMediaTimingFunction(name: .easeOut)
+            )
             fade.fromValue = 0.0
             fade.toValue = 1.0
-            fade.duration = 0.10
             layer?.opacity = 1.0
             layer?.add(fade, forKey: Self.entryAnimationKey)
             startRingAnimation(from: 1.0, duration: remainingDuration)
@@ -266,10 +269,13 @@ public final class ShelfToastBanner: NSView {
                 spring.fromValue = NSValue(caTransform3D: startTransform)
                 spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
 
-                let fade = CABasicAnimation(keyPath: "opacity")
+                let fade = ShelfMotion.makeBasic(
+                    keyPath: "opacity",
+                    duration: 0.14,
+                    timingFunction: CAMediaTimingFunction(name: .easeOut)
+                )
                 fade.fromValue = 0.0
                 fade.toValue = 1.0
-                fade.duration = 0.14
 
                 rootLayer.transform = CATransform3DIdentity
                 rootLayer.opacity = 1.0
@@ -325,11 +331,13 @@ public final class ShelfToastBanner: NSView {
         progressArcLayer.strokeEnd = 0.0
         CATransaction.commit()
 
-        let ringAnim = CABasicAnimation(keyPath: "strokeEnd")
+        let ringAnim = ShelfMotion.makeBasic(
+            keyPath: "strokeEnd",
+            duration: duration,
+            timingFunction: CAMediaTimingFunction(name: .linear)
+        )
         ringAnim.fromValue = startValue
         ringAnim.toValue = 0.0
-        ringAnim.duration = duration
-        ringAnim.timingFunction = CAMediaTimingFunction(name: .linear)
         progressArcLayer.add(ringAnim, forKey: Self.ringAnimationKey)
     }
 
@@ -399,21 +407,25 @@ public final class ShelfToastBanner: NSView {
             }
         }
 
-        let fade = CABasicAnimation(keyPath: "opacity")
+        let fade = ShelfMotion.makeBasic(
+            keyPath: "opacity",
+            duration: duration,
+            timingFunction: ShelfMotion.popOutEaseIn
+        )
         fade.fromValue = layer?.presentation()?.opacity ?? 1.0
         fade.toValue = 0.0
-        fade.duration = duration
-        fade.timingFunction = ShelfMotion.popOutEaseIn
         layer?.opacity = 0.0
         layer?.add(fade, forKey: Self.exitAnimationKey)
 
         if !ShelfMotion.reduceMotion, let rootLayer = layer {
             let endTransform = ShelfMotion.centeredTransform(for: rootLayer, scale: 0.96, translateY: 6.0)
-            let slide = CABasicAnimation(keyPath: "transform")
+            let slide = ShelfMotion.makeBasic(
+                keyPath: "transform",
+                duration: duration,
+                timingFunction: ShelfMotion.popOutEaseIn
+            )
             slide.fromValue = NSValue(caTransform3D: rootLayer.presentation()?.transform ?? rootLayer.transform)
             slide.toValue = NSValue(caTransform3D: endTransform)
-            slide.duration = duration
-            slide.timingFunction = ShelfMotion.popOutEaseIn
             rootLayer.transform = endTransform
             rootLayer.add(slide, forKey: "quickshelf.toast.exitSlide")
         }

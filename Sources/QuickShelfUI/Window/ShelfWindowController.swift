@@ -132,6 +132,7 @@ public final class ShelfWindowController: NSObject, ShelfPresenter, NSWindowDele
 
         panel.clearAllCallbacks()
         panel.delegate = nil
+        ShelfMotion.cancelWindowFrameAnimation(for: panel)
         panel.contentView?.layer?.removeAllAnimations()
         panel.orderOut(nil)
         panel.contentView = nil
@@ -662,6 +663,7 @@ public final class ShelfWindowController: NSObject, ShelfPresenter, NSWindowDele
         isProgrammaticFrameChange = true
 
         if !animated || duration <= 0 || isHeadless {
+            ShelfMotion.cancelWindowFrameAnimation(for: panel)
             panel.setFrame(targetFrame, display: !isHeadless)
             isProgrammaticFrameChange = false
             return

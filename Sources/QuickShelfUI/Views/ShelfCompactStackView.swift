@@ -792,6 +792,18 @@ private final class StackCardSlotView: NSView {
             width: fw,
             height: fh
         )
+        // Explicit shadowPath avoids offscreen alpha-channel shadow rasterization during 120Hz spring animations.
+        if frameStyle == .iconOnly {
+            frameBackdropLayer.shadowPath = nil
+        } else if fw > 0, fh > 0 {
+            let r = min(frameBackdropLayer.cornerRadius, min(fw, fh) / 2.0)
+            frameBackdropLayer.shadowPath = CGPath(
+                roundedRect: frameBackdropLayer.bounds,
+                cornerWidth: r,
+                cornerHeight: r,
+                transform: nil
+            )
+        }
         let innerRect = frameBackdropLayer.bounds.insetBy(dx: currentInset, dy: currentInset)
         imageClipLayer.frame = innerRect
         imageContentLayer.frame = imageClipLayer.bounds

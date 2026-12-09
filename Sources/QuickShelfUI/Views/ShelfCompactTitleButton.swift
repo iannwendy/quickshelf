@@ -348,11 +348,13 @@ public final class ShelfCompactTitleButton: NSView, NSTextFieldDelegate {
                 guard let self, self.isMarqueeActive, self.marqueeGeneration == generation else { return }
                 guard let textLayer = self.marqueeLabel.layer else { return }
 
-                let scroll = CABasicAnimation(keyPath: "transform.translation.x")
+                let scroll = ShelfMotion.makeBasic(
+                    keyPath: "transform.translation.x",
+                    duration: scrollDuration,
+                    timingFunction: CAMediaTimingFunction(name: .linear)
+                )
                 scroll.fromValue = 0.0
                 scroll.toValue = -travelDistance
-                scroll.duration = scrollDuration
-                scroll.timingFunction = CAMediaTimingFunction(name: .linear)
                 scroll.fillMode = .forwards
                 scroll.isRemovedOnCompletion = false
                 textLayer.add(scroll, forKey: Self.marqueeAnimationKey)
@@ -506,11 +508,14 @@ public final class ShelfCompactTitleButton: NSView, NSTextFieldDelegate {
             transform = CATransform3DRotate(transform, angle, 0, 0, 1)
             transform = CATransform3DTranslate(transform, -cx, -cy, 0)
 
-            let anim = CABasicAnimation(keyPath: "transform")
+            let anim = ShelfMotion.makeSpring(
+                keyPath: "transform",
+                mass: 1.0,
+                stiffness: 420.0,
+                damping: 26.0
+            )
             anim.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? layer.transform)
             anim.toValue = NSValue(caTransform3D: transform)
-            anim.duration = 0.22
-            anim.timingFunction = ShelfMotion.fastOutSpringEase
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             layer.transform = transform
