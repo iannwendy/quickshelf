@@ -28,8 +28,26 @@ fi
 echo "Validating Info.plist..."
 plutil -lint "$APP_BUNDLE/Contents/Info.plist"
 
-echo "Ad-hoc signing QuickShelf.app..."
-codesign --force --deep --sign - "$APP_BUNDLE"
-codesign --verify --verbose=2 "$APP_BUNDLE"
+DEFAULT_LOCAL_CERT="QuickShelf Local Code Signing"
+SIGN_IDENTITY="${QUICKSHELF_SIGN_IDENTITY:-}"
+
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  if security find-identity -v -p codesigning 2>/dev/null | grep -F "\"$DEFAULT_LOCAL_CERT\"" >/dev/null 2>&1; then
+    SIGN_IDENTITY="$DEFAULT_LOCAL_CERT"
+  else
+    SIGN_IDENTITY="-"
+  fi
+fi
+
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "Ad-hoc signing QuickShelf.app (tip: run ./scripts/setup_local_signing.sh for persistent macOS permissions across rebuilds)..."
+  codesign --force --deep --sign - "$APP_BUNDLE"
+else
+  echo "Signing QuickShelf.app with stable identity: $SIGN_IDENTITY..."
+  codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+fi
+
+codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
+codesign -dr - "$APP_BUNDLE"
 
 echo "Built and signed: $APP_BUNDLE"

@@ -144,17 +144,22 @@ Run directly on selected or all shelf items with native macOS frameworks — zer
    QUICKSHELF_HEADLESS_TEST=1 ./scripts/test.sh
    ```
 
-2. **Build and ad-hoc sign `dist/QuickShelf.app` (with `AppIcon.icns`):**
+2. **(Optional, recommended once) Create a stable local Code Signing certificate** so macOS preserves Full Disk Access / folder permissions across future rebuilds:
+   ```bash
+   ./scripts/setup_local_signing.sh
+   ```
+
+3. **Build and sign `dist/QuickShelf.app` (auto-uses `"QuickShelf Local Code Signing"` if installed, otherwise ad-hoc):**
    ```bash
    ./scripts/build_app.sh
    ```
 
-3. **Run headless E2E lifecycle, 250-cycle memory stability, idle RSS, SIGTERM, and offline audits:**
+4. **Run headless E2E lifecycle, 250-cycle memory stability, idle RSS, SIGTERM, and offline audits:**
    ```bash
    QUICKSHELF_HEADLESS_TEST=1 ./scripts/verify_live_app.sh
    ```
 
-4. **Install into `/Applications` & launch:**
+5. **Install into `/Applications` & launch:**
    ```bash
    ditto dist/QuickShelf.app /Applications/QuickShelf.app
    /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f /Applications/QuickShelf.app
