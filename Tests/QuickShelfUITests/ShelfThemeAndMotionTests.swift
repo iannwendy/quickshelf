@@ -687,4 +687,81 @@ struct ShelfThemeAndMotionTests {
         #expect(lastTitle == nil)
         #expect(lastToast == nil)
     }
+
+    // MARK: - ProMotion 120Hz Motion & Analytical Spring Verification
+
+    @Test("ProMotion 120Hz preferredFrameRateRange is configured on interactive springs and basic animations")
+    func proMotionFrameRateRangesConfigured() {
+        ensureTestAppInitialized()
+
+        let spring = ShelfMotion.makeSpring(keyPath: "transform", stiffness: 380, damping: 24)
+        #expect(spring.preferredFrameRateRange.minimum == 80)
+        #expect(spring.preferredFrameRateRange.maximum == 120)
+        #expect(spring.preferredFrameRateRange.preferred == 120)
+
+        let interactiveBasic = ShelfMotion.makeBasic(keyPath: "opacity", duration: 0.15)
+        #expect(interactiveBasic.preferredFrameRateRange.preferred == 120)
+        #expect(interactiveBasic.preferredFrameRateRange.maximum == 120)
+
+        let ambientBasic = ShelfMotion.makeBasic(keyPath: "opacity", duration: 1.4, ambient: true)
+        #expect(ambientBasic.preferredFrameRateRange.preferred == 60)
+        #expect(ambientBasic.preferredFrameRateRange.maximum == 60)
+    }
+
+    @Test("Analytical 1D spring converges smoothly at 120Hz, preserves velocity on retarget, and survives extreme dt")
+    func analyticalSpringConvergenceAndRetargeting() {
+        ensureTestAppInitialized()
+
+        let response: CGFloat = 0.25
+        let omega = (2.0 * CGFloat.pi) / response
+        let stiffness = omega * omega
+        let damping = 2.0 * 0.90 * omega
+        let dt120: TimeInterval = 1.0 / 120.0
+
+        // 1. Standard 120Hz expansion 196 -> 328
+        var state = ShelfMotion.SpringState(value: 196.0, velocity: 0.0)
+        for _ in 0..<45 { // 375ms at 120Hz
+            state = ShelfMotion.stepAnalyticalSpring(
+                state: state,
+                target: 328.0,
+                stiffness: stiffness,
+                damping: damping,
+                dt: dt120
+            )
+            #expect(state.value.isFinite)
+            #expect(state.velocity.isFinite)
+        }
+        #expect(abs(state.value - 328.0) < 0.25)
+
+        // 2. Interruptible mid-flight retarget preserves velocity cleanly and reverses smoothly
+        var mid = ShelfMotion.SpringState(value: 196.0, velocity: 0.0)
+        for _ in 0..<8 { // ~66ms toward 328
+            mid = ShelfMotion.stepAnalyticalSpring(state: mid, target: 328.0, stiffness: stiffness, damping: damping, dt: dt120)
+        }
+        #expect(mid.velocity > 100.0)
+        // Retarget back to 196 while moving upward
+        for _ in 0..<55 {
+            mid = ShelfMotion.stepAnalyticalSpring(state: mid, target: 196.0, stiffness: stiffness, damping: damping, dt: dt120)
+            #expect(mid.value.isFinite && mid.velocity.isFinite)
+        }
+        #expect(abs(mid.value - 196.0) < 0.25)
+
+        // 3. Zero/negative/huge dt resilience (sleep/wake hitch guard)
+        let unchanged = ShelfMotion.stepAnalyticalSpring(state: mid, target: 500.0, stiffness: stiffness, damping: damping, dt: 0.0)
+        #expect(unchanged == mid)
+        let afterHitch = ShelfMotion.stepAnalyticalSpring(state: mid, target: 500.0, stiffness: stiffness, damping: damping, dt: 5.0)
+        #expect(afterHitch.value.isFinite && afterHitch.velocity.isFinite)
+
+        // 4. Headless window frame animation leaves zero active CADisplayLinks
+        let panel = ShelfPanel(contentRect: NSRect(x: 100, y: 100, width: 196, height: 196))
+        defer { panel.close() }
+        var completed = false
+        ShelfMotion.animateWindowFrame(panel, to: NSRect(x: 100, y: 100, width: 328, height: 340), duration: 0.25) {
+            completed = true
+        }
+        #expect(completed == true)
+        #expect(ShelfMotion.activeWindowAnimationCount == 0)
+        ShelfMotion.cancelWindowFrameAnimation(for: panel)
+        #expect(ShelfMotion.activeWindowAnimationCount == 0)
+    }
 }
