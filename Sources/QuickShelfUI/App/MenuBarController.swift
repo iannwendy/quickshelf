@@ -229,7 +229,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         recentShelvesProvider: @escaping @MainActor () -> [ShelfSnapshot] = { [] },
         clipboardAvailableProvider: @escaping @MainActor () -> Bool = { PasteboardCodec.hasSupportedContent(on: .general) },
         shelvesHiddenProvider: @escaping @MainActor () -> Bool = { false },
-        isHeadless: Bool = false
+        isHeadless: Bool = false,
+        initialVisible: Bool = true
     ) {
         self.onNewShelf = onNewShelf
         self.onNewClipboardShelf = onNewClipboardShelf
@@ -264,33 +265,52 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         dropOverlayView.onDropPayloads = onDropPayloads
         dropOverlayView.onDropPromises = onDropPromises
 
-        if !effectiveHeadless {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            self.statusItem = item
-
-            if let button = item.button {
-                if let symbol = NSImage(systemSymbolName: "tray.2.fill", accessibilityDescription: "QuickShelf")
-                    ?? NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: "QuickShelf") {
-                    symbol.isTemplate = true
-                    button.image = symbol
-                    hasSymbolImage = true
-                } else {
-                    button.title = "QS"
-                    hasSymbolImage = false
-                }
-                button.toolTip = "QuickShelf — Drop files here, or click to manage shelves"
-
-                dropOverlayView.frame = button.bounds
-                dropOverlayView.onHighlightChanged = { [weak button] highlighted in
-                    button?.highlight(highlighted)
-                }
-                button.addSubview(dropOverlayView)
-            }
-
-            item.menu = menu
+        if !effectiveHeadless && initialVisible {
+            installStatusItemIfNeeded()
         }
 
         rebuildMenu()
+    }
+
+    private func installStatusItemIfNeeded() {
+        guard !effectiveHeadless, statusItem == nil else { return }
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.statusItem = item
+
+        if let button = item.button {
+            if let symbol = NSImage(systemSymbolName: "tray.2.fill", accessibilityDescription: "QuickShelf")
+                ?? NSImage(systemSymbolName: "tray.and.arrow.down.fill", accessibilityDescription: "QuickShelf") {
+                symbol.isTemplate = true
+                button.image = symbol
+                hasSymbolImage = true
+            } else {
+                button.title = "QS"
+                hasSymbolImage = false
+            }
+            button.toolTip = "QuickShelf — Drop files here, or click to manage shelves"
+
+            dropOverlayView.removeFromSuperview()
+            dropOverlayView.frame = button.bounds
+            dropOverlayView.onHighlightChanged = { [weak button] highlighted in
+                button?.highlight(highlighted)
+            }
+            button.addSubview(dropOverlayView)
+        }
+
+        item.menu = menu
+        item.isVisible = true
+        updateActiveShelfCount(activeShelfCount)
+    }
+
+    private func removeStatusItemIfInstalled() {
+        dropOverlayView.onHighlightChanged = nil
+        dropOverlayView.removeFromSuperview()
+        if let statusItem {
+            statusItem.isVisible = false
+            statusItem.menu = nil
+            NSStatusBar.system.removeStatusItem(statusItem)
+            self.statusItem = nil
+        }
     }
 
     private var effectiveHeadless: Bool {
@@ -304,7 +324,11 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     }
 
     public func setVisible(_ visible: Bool) {
-        statusItem?.isVisible = visible
+        if visible {
+            installStatusItemIfNeeded()
+        } else {
+            removeStatusItemIfInstalled()
+        }
     }
 
     public func setShakeEnabled(_ enabled: Bool) {

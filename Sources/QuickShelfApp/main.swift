@@ -31,6 +31,12 @@ private final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
         false
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !headlessIdle else { return false }
+        coordinator.showSettings(tab: .general)
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         sigtermSource?.cancel()
         sigtermSource = nil

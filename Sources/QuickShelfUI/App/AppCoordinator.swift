@@ -239,7 +239,8 @@ public final class AppCoordinator: ShelfPresenterFactory {
                 shelvesHiddenProvider: { [weak self] in
                     self?.areShelvesHidden ?? false
                 },
-                isHeadless: isHeadless
+                isHeadless: isHeadless,
+                initialVisible: settings.showMenuBarIcon
             )
             controller.setShakeEnabled(settings.shakeEnabled)
             controller.setModifierTrigger(settings.modifierTrigger)
